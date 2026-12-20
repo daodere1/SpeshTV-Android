@@ -57,6 +57,11 @@ class SpeshProfileSelection {
 
 class SpeshProfilesUnavailable implements Exception {}
 
+class ProfileSaveFailure implements Exception {
+  const ProfileSaveFailure(this.message);
+  final String message;
+}
+
 /// Uses the original account for management even while a managed identity is active.
 class SpeshViewingProfilesApi {
   SpeshViewingProfilesApi({
@@ -129,16 +134,46 @@ class SpeshViewingProfilesApi {
   }
 
   Future<void> save({
+    Set<String>? knownIds,
     SpeshViewingProfile? profile,
     required String name,
     required String avatar,
   }) async {
     validate(name, avatar);
-    await _request(
-      profile == null ? '' : '/${Uri.encodeComponent(profile.id)}',
-      method: profile == null ? 'POST' : 'PUT',
-      body: {'name': name.trim(), 'avatar': avatar},
-    );
+    try {
+      await _request(
+        profile == null ? '' : '/${Uri.encodeComponent(profile.id)}',
+        method: profile == null ? 'POST' : 'PUT',
+        body: {'name': name.trim(), 'avatar': avatar},
+      );
+    } on SpeshProfilesUnavailable {
+      throw const ProfileSaveFailure('Reopen Profiles and check that SpeshTV Core is up to date.');
+    } on DioException catch (e) {
+      final status = e.response?.statusCode;
+      if (status == null || status == 504 || status == 502) {
+        if (profile != null || knownIds != null) {
+          try {
+            final current = await list();
+            if (current.any((p) =>
+                (profile == null ? !knownIds!.contains(p.id) : p.id == profile.id) &&
+                p.name == name.trim() && p.avatar == avatar)) return;
+          } catch (_) {
+            // The connection may still be down. Never replay a creation request.
+          }
+        }
+        throw const ProfileSaveFailure('Save could not be confirmed. Reopen Profiles before trying again.');
+      }
+      final data = e.response?.data;
+      final error = data is Map ? data['error'] : null;
+      throw ProfileSaveFailure(switch (status) {
+        401 || 403 => 'Sign in again with the original account to manage profiles.',
+        409 when error == 'This account already has three profiles' =>
+          'This account already has three profiles. Edit an existing profile.',
+        400 when error == 'Choose a valid avatar' => 'Choose another avatar.',
+        400 when error == 'Name must contain 1–24 characters' => 'Enter a name of 1–24 characters without control characters.',
+        _ => 'The server rejected the profile save (HTTP $status).',
+      });
+    }
   }
 
   Future<SpeshProfileSelection> select(

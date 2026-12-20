@@ -28,6 +28,30 @@ const child = SpeshViewingProfile(
   isPrimary: false,
 );
 void main() {
+  for (final alreadyPresent in [true, false]) {
+    test('lost save response verifies a new ID, existing=$alreadyPresent', () async {
+      final dio = Dio();
+      final methods = <String>[];
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (o, handler) {
+        methods.add(o.method);
+        if (o.method == 'POST') {
+          handler.reject(DioException(requestOptions: o, type: DioExceptionType.receiveTimeout));
+          return;
+        }
+        handler.resolve(Response(requestOptions: o, data: {
+          'profiles': [
+            {'id': 'main', 'name': 'Owner', 'avatar': 'blue', 'isPrimary': true},
+            {'id': 'child', 'name': 'Two', 'avatar': 'gold'},
+          ],
+        }));
+      }));
+      final api = SpeshViewingProfilesApi(baseUrl: 'http://example', ownerToken: 'owner', deviceInfo: device, dio: dio);
+      addTearDown(api.dispose);
+      final result = api.save(name: 'Two', avatar: 'gold', knownIds: {'main', if (alreadyPresent) 'child'});
+      await expectLater(result, alreadyPresent ? throwsA(isA<ProfileSaveFailure>()) : completes);
+      expect(methods, ['POST', 'GET']);
+    });
+  }
   test('managed identity remains isolated until the actual original account is restored', () {
     expect(
       SpeshSessionPrivacy.isManagedIdentity(

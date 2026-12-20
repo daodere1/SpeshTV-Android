@@ -82,7 +82,11 @@ class _SpeshProfilesScreenState extends State<SpeshProfilesScreen> {
   Future<void> _edit(SpeshViewingProfile? profile) async {
     final saved = await showDialog<bool>(
       context: context,
-      builder: (_) => _ProfileEditor(api: _api, profile: profile),
+      builder: (_) => _ProfileEditor(
+        api: _api,
+        profile: profile,
+        knownIds: _profiles!.map((p) => p.id).toSet(),
+      ),
     );
     if (saved == true && mounted) await _load();
   }
@@ -241,7 +245,8 @@ class _SpeshProfilesScreenState extends State<SpeshProfilesScreen> {
 }
 
 class _ProfileEditor extends StatefulWidget {
-  const _ProfileEditor({required this.api, this.profile});
+  const _ProfileEditor({required this.api, required this.knownIds, this.profile});
+  final Set<String> knownIds;
   final SpeshViewingProfilesApi api;
   final SpeshViewingProfile? profile;
   @override
@@ -276,11 +281,14 @@ class _ProfileEditorState extends State<_ProfileEditor> {
     });
     try {
       await widget.api.save(
+        knownIds: widget.knownIds,
         profile: widget.profile,
         name: _name.text,
         avatar: _avatar,
       );
       if (mounted) Navigator.pop(context, true);
+    } on ProfileSaveFailure catch (e) {
+      if (mounted) setState(() => _error = e.message);
     } catch (_) {
       if (mounted)
         setState(() => _error = 'Could not save the profile. Please retry.');

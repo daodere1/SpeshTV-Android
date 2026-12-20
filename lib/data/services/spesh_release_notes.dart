@@ -31,6 +31,10 @@ const speshJellyfinOnlyReleaseNotes = <String>[
   ...speshEpisodeRefreshReleaseNotes,
 ];
 List<String> speshReleaseNotesForBuild(String build) => switch (build) {
+  '30000213' || '2000080' => const [
+    'Profile saves now explain account, session and server errors.',
+    'After a lost response, SpeshTV checks whether your profile was saved.',
+  ],
   '30000212' || '2000079' => speshJellyfinOnlyReleaseNotes,
   '30000211' || '2000078' || '30000210' || '2000077' => speshEpisodeRefreshReleaseNotes,
   '30000209' || '2000076' => speshRokuParityReleaseNotes,

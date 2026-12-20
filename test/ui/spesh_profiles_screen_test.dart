@@ -131,6 +131,7 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
         when(
           () => api.save(
+            knownIds: any(named: 'knownIds'),
             profile: profiles.first,
             name: 'Changed',
             avatar: 'gold',
@@ -171,6 +172,7 @@ void main() {
         await tester.pump();
         verify(
           () => api.save(
+            knownIds: any(named: 'knownIds'),
             profile: profiles.first,
             name: 'Changed',
             avatar: 'gold',
@@ -187,6 +189,7 @@ void main() {
         await tester.pump();
         verifyNever(
           () => api.save(
+            knownIds: any(named: 'knownIds'),
             profile: profiles.first,
             name: 'Original',
             avatar: 'pink',
