@@ -55,7 +55,7 @@ void main() {
     dio.interceptors.add(
       InterceptorsWrapper(
         onResponse: (response, handler) {
-          response.data = response.requestOptions.path == '/Shows/NextUp'
+          response.data = response.requestOptions.path == '/Spesh/NextUp'
               ? {
                   'Items': [
                     {
@@ -87,7 +87,7 @@ void main() {
     expect(row.items.single.id, 'episode');
     expect(row.totalCount, 0);
     expect(adapter.requests.map((r) => r.path), [
-      '/Shows/NextUp',
+      '/Spesh/NextUp',
       '/Users/viewer/Items',
     ]);
     expect(adapter.requests.first.queryParameters['UserId'], 'viewer');
