@@ -32,6 +32,8 @@ class QueryFilterValues {
   /// and parental ratings.
   factory QueryFilterValues.fromLegacyJson(Map<String, dynamic> json) =>
       QueryFilterValues(
+        audioLanguages: _pairs(json['AudioLanguages']),
+        subtitleLanguages: _pairs(json['SubtitleLanguages']),
         genres: _strings(json['Genres']),
         officialRatings: _strings(json['OfficialRatings']),
         tags: _strings(json['Tags']),
@@ -59,19 +61,20 @@ class QueryFilterValues {
       .where((e) => e.isNotEmpty)
       .toList();
 
-  static List<NamedFilterValue> _pairs(Object? raw) =>
-      (raw as List? ?? const [])
-          .whereType<Map>()
-          .map((e) {
-            final value = e['Value']?.toString() ?? '';
-            final name = e['Name']?.toString();
-            return NamedFilterValue(
-              name: name == null || name.isEmpty ? value : name,
-              value: value,
-            );
-          })
-          .where((e) => e.value.isNotEmpty)
-          .toList();
+  static List<NamedFilterValue> _pairs(Object? raw) {
+    final seen = <String>{};
+    final result = <NamedFilterValue>[];
+    if (raw is! List) return result;
+    for (final entry in raw) {
+      final code = entry is Map ? entry['Value'] : entry;
+      if (code is! String) continue;
+      final value = code.trim();
+      if (value.isEmpty || !seen.add(value.toLowerCase())) continue;
+      final name = entry is Map ? entry['Name']?.toString().trim() : null;
+      result.add(NamedFilterValue(name: name == null || name.isEmpty ? value : name, value: value));
+    }
+    return result;
+  }
 
   /// Merges the two responses a server can answer with. The older endpoint
   /// carries the years and ratings, the newer one the languages, and a server
@@ -83,11 +86,7 @@ class QueryFilterValues {
         : officialRatings,
     tags: tags.isEmpty ? other.tags : tags,
     years: years.isEmpty ? other.years : years,
-    audioLanguages: audioLanguages.isEmpty
-        ? other.audioLanguages
-        : audioLanguages,
-    subtitleLanguages: subtitleLanguages.isEmpty
-        ? other.subtitleLanguages
-        : subtitleLanguages,
+    audioLanguages: other.audioLanguages.isEmpty ? audioLanguages : other.audioLanguages,
+    subtitleLanguages: other.subtitleLanguages.isEmpty ? subtitleLanguages : other.subtitleLanguages,
   );
 }

@@ -14,6 +14,82 @@ class _FakeServer extends Interceptor {
 }
 
 void main() {
+  group('Android library and Home', () {
+    final requests = <RequestOptions>[];
+    var user = '11111111111111111111111111111111';
+    var status = 200;
+    var switchProfile = false;
+    late JellyfinItemsApi api;
+    setUp(() {
+      requests.clear();
+      status = 200;
+      switchProfile = false;
+      user = '11111111111111111111111111111111';
+      final dio = Dio()..interceptors.add(_FakeServer((o, handler) {
+        requests.add(o);
+        if (switchProfile) user = '22222222222222222222222222222222';
+        if (o.path == '/Spesh/NextUp' && status != 200) {
+          handler.reject(DioException(requestOptions: o,
+              response: Response(requestOptions: o, statusCode: status)));
+          return;
+        }
+        handler.resolve(Response(requestOptions: o, data: <String, dynamic>{
+          'Items': List.generate(45, (i) => {'Id': i}),
+          if (o.path == '/Items/Filters') 'AudioLanguages': [' eng ', 'ENG'],
+          if (o.path == '/Items/Filters2') 'SubtitleLanguages': [
+            {'Name': 'Japanese', 'Value': 'jpn'}
+          ],
+        }));
+      }));
+      api = JellyfinItemsApi(dio, () => user);
+    });
+    test('mixed facet formats, scoped paging and reset', () async {
+      final facets = await api.getQueryFilters(parentId: 'library');
+      expect(facets.audioLanguages.single.value, 'eng');
+      expect(facets.subtitleLanguages.single.name, 'Japanese');
+      await api.getItems(parentId: 'library', startIndex: 25,
+          audioLanguages: ['eng', 'spa'], subtitleLanguages: ['jpn']);
+      expect(requests.last.path, '/Items');
+      expect(requests.last.queryParameters, containsPair('UserId', user));
+      expect(requests.last.queryParameters['AudioLanguages'], 'eng,spa');
+      expect(requests.last.queryParameters['SubtitleLanguages'], 'jpn');
+      expect(requests.last.queryParameters['StartIndex'], 25);
+      await api.getItems(audioLanguages: [], subtitleLanguages: []);
+      expect(requests.last.path, '/Users/$user/Items');
+    });
+    if (const bool.fromEnvironment('SPESHMEDIA_CLIENT')) {
+      Future<Map<String, dynamic>> home(int limit, {int offset = 0, String? parent, int days = 365}) =>
+          api.getNextUp(limit: limit, startIndex: offset, parentId: parent,
+              imageTypeLimit: 1, enableResumable: false,
+              nextUpDateCutoff: DateTime.now().subtract(Duration(days: days)));
+      test('Home and multi-server pages use only Core parameters', () async {
+        for (final limit in [15, 30, 45]) {
+          final data = await home(limit);
+          expect(requests.last.path, '/Spesh/NextUp');
+          expect(requests.last.queryParameters, {'UserId': user, 'Limit': limit == 15 ? 15 : 45});
+          expect(data['Items'], hasLength(limit));
+          expect(data['TotalRecordCount'], 0);
+        }
+        await home(15, offset: 15);
+        await home(15, parent: 'library');
+        await home(15, days: 90);
+        expect(requests.skip(3).every((o) => o.path == '/Shows/NextUp'), isTrue);
+      });
+      test('fallback only for unavailable Core', () async {
+        status = 404;
+        await home(15);
+        expect(requests.last.path, '/Shows/NextUp');
+        status = 403;
+        await expectLater(home(15), throwsA(isA<DioException>()));
+        expect(requests, hasLength(3));
+      });
+      test('discard late profile response', () async {
+        switchProfile = true;
+        await expectLater(home(15), throwsStateError);
+        expect(requests, hasLength(1));
+      });
+    }
+  });
   test('discovery IDs do not request Jellyfin theme media', () async {
     var requests = 0;
     final dio = Dio()
@@ -187,7 +263,7 @@ void main() {
       () => 'user-1',
     ).getResumeItems(startIndex: 30, limit: 15);
 
-    expect(request?.path, '/UserItems/Resume');
+    expect(request?.path, const bool.fromEnvironment('SPESHMEDIA_CLIENT') ? '/Users/user-1/Items/Resume' : '/UserItems/Resume');
     expect(request?.queryParameters['StartIndex'], 30);
     expect(request?.queryParameters['Limit'], 15);
   });
@@ -209,7 +285,7 @@ void main() {
       () => 'user-1',
     ).getResumeItems(mediaTypes: 'Video', limit: 12);
 
-    expect(request?.path, '/UserItems/Resume');
+    expect(request?.path, const bool.fromEnvironment('SPESHMEDIA_CLIENT') ? '/Users/user-1/Items/Resume' : '/UserItems/Resume');
     expect(request?.queryParameters['MediaTypes'], 'Video');
     expect(request?.queryParameters.containsKey('IncludeItemTypes'), isFalse);
   });

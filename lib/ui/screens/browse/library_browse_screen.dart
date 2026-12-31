@@ -1,3 +1,4 @@
+import '../../../util/language_codes.dart' show kIso6392Languages, kIso6391To6392;
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
@@ -2751,6 +2752,12 @@ class _FilterSortDialogState extends State<_FilterSortDialog> {
   /// Shorter lists are quicker to scroll through than to search.
   static const _searchableMinimum = 10;
 
+  String _languageLabel(String code, String name) {
+    if (name.toLowerCase() != code.toLowerCase()) return name;
+    final key = code.toLowerCase();
+    return kIso6392Languages[kIso6391To6392[key] ?? key] ?? code;
+  }
+
   final _headingFocus = <String, FocusNode>{};
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
@@ -2903,11 +2910,11 @@ class _FilterSortDialogState extends State<_FilterSortDialog> {
           final shown = query.isEmpty
               ? values
               : values
-                    .where((v) => foldForSearch(labels[v] ?? v).contains(query))
+                    .where((v) => foldForSearch([labels[v] ?? '', v].join(' ')).contains(query))
                     .toList();
           return [
             if (selected.isNotEmpty) clearGroupTile(key, group),
-            if (values.length >= _searchableMinimum)
+            if (labels.isNotEmpty || values.length >= _searchableMinimum)
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
                 child: LocalSearchField(
@@ -3191,7 +3198,7 @@ class _FilterSortDialogState extends State<_FilterSortDialog> {
                   .map((e) => e.value)
                   .toList(),
               labels: {
-                for (final e in vm.facetValues.audioLanguages) e.value: e.name,
+                for (final e in vm.facetValues.audioLanguages) e.value: _languageLabel(e.value, e.name),
               },
               selected: vm.audioLanguageFilters,
               onToggle: vm.toggleAudioLanguageFilter,
@@ -3205,7 +3212,7 @@ class _FilterSortDialogState extends State<_FilterSortDialog> {
                   .toList(),
               labels: {
                 for (final e in vm.facetValues.subtitleLanguages)
-                  e.value: e.name,
+                  e.value: _languageLabel(e.value, e.name),
               },
               selected: vm.subtitleLanguageFilters,
               onToggle: vm.toggleSubtitleLanguageFilter,

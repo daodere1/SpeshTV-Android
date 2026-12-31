@@ -51,7 +51,41 @@ class JellyfinItemsApi implements ItemsApi {
           connectTimeout: const Duration(seconds: 30),
           receiveTimeout: const Duration(seconds: 30),
         );
+    void checkProfile() {
+      if (_getUserId() != userId) throw StateError('Playback profile changed');
+    }
+    final cutoff = DateTime.tryParse(lean['NextUpDateCutoff'] ?? '');
+    final limit = lean['Limit'];
+    if (path == '/Shows/NextUp' &&
+        lean['SeriesId'] == null && lean['ParentId'] == null &&
+        (lean['StartIndex'] ?? 0) == 0 &&
+        limit is int && limit > 0 && limit <= 45 &&
+        lean['ImageTypeLimit'] == 1 && lean['EnableResumable'] == false &&
+        cutoff != null &&
+        DateTime.now().toUtc().subtract(const Duration(days: 365))
+            .difference(cutoff).abs() < const Duration(minutes: 1)) {
+      try {
+        final cached = await _dio.fetch<dynamic>(options.copyWith(
+          path: '/Spesh/NextUp',
+          queryParameters: {'UserId': userId, 'Limit': limit <= 15 ? 15 : 45},
+        ));
+        checkProfile();
+        final data = cached.data;
+        if (data is Map && data['Items'] is List && (data['StartIndex'] ?? 0) == 0) {
+          cached.data = <String, dynamic>{
+            'Items': (data['Items'] as List).take(limit).toList(),
+            'StartIndex': 0,
+            'TotalRecordCount': 0,
+          };
+          return cached;
+        }
+      } on DioException catch (error) {
+        if (!const {404, 405, 500, 501, 502, 503}.contains(error.response?.statusCode)) rethrow;
+      }
+      checkProfile();
+    }
     final response = await _dio.fetch<dynamic>(options);
+    checkProfile();
     // No-count responses can report only this page's length, not the total.
     // Let the progress feed detect the end from a short page instead.
     if (response.data is Map<String, dynamic>) {
@@ -189,7 +223,12 @@ class JellyfinItemsApi implements ItemsApi {
       'AnyProviderIdEquals': ?anyProviderIdEquals,
     };
     final String path;
-    if (serverWide == true) {
+    if (queryParams.containsKey('AudioLanguages') || queryParams.containsKey('SubtitleLanguages')) {
+      final userId = _getUserId();
+      if (userId.isEmpty) throw StateError('Language filters require a user');
+      queryParams['UserId'] = userId;
+      path = '/Items';
+    } else if (serverWide == true) {
       path = '/Items';
     } else {
       final userId = _getUserId();

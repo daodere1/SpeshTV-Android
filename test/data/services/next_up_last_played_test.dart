@@ -211,6 +211,7 @@ void main() {
   test('a multi-server home sends each lookup alongside its Next Up', () async {
     final authStore = _MockAuthStore();
     final sessionRepo = _MockSessionRepository();
+    when(() => sessionRepo.isSpeshProfileActive).thenReturn(false);
     final clientFactory = _MockClientFactory();
     when(authStore.getServers).thenReturn([
       Server(
