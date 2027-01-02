@@ -689,6 +689,7 @@ class ItemDetailViewModel extends ChangeNotifier {
     }
 
     _episodes = patch(_episodes);
+    _seasonRows.updateAll((_, rows) => patch(rows));
     _seriesEpisodes = patch(_seriesEpisodes);
     _seasons = patch(_seasons);
     _similar = patch(_similar);
@@ -855,6 +856,13 @@ class ItemDetailViewModel extends ChangeNotifier {
   ];
 
   Future<void> load({String? mediaSourceId}) async {
+    _resetSeasonRequests();
+    _seasonUser = _client.userId;
+    final detailEpoch = ++_detailEpoch;
+    _seasons = _episodes = _seriesEpisodes = const [];
+    _resolvedEpisodesSeasonId = null;
+    _seasonsLoaded = _episodesLoaded = _seriesEpisodesLoaded = false;
+    _seriesEpisodesRequested = false;
     final loadTimer = Stopwatch()..start();
     _similarInitialLoadComplete = false;
     _state = ItemDetailState.loading;
@@ -961,7 +969,9 @@ class ItemDetailViewModel extends ChangeNotifier {
         final gate = GetIt.instance.isRegistered<BlockedContentGate>()
             ? GetIt.instance<BlockedContentGate>()
             : null;
-        if (gate != null && await gate.isBlocked(candidate)) {
+        final blocked = gate != null && await gate.isBlocked(candidate);
+        if (!_detailActive(detailEpoch)) return;
+        if (blocked) {
           _item = null;
           _state = ItemDetailState.blocked;
           notifyListeners();
@@ -982,6 +992,7 @@ class ItemDetailViewModel extends ChangeNotifier {
 
       unawaited(_loadSecondary());
     } catch (e) {
+      if (!_detailActive(detailEpoch)) return;
       _error = e;
       _state = ItemDetailState.error;
       notifyListeners();
@@ -1073,7 +1084,9 @@ class ItemDetailViewModel extends ChangeNotifier {
     } else if (type == 'Episode') {
       final seriesId = _item?.seriesId;
       if (seriesId != null && seriesId.isNotEmpty) {
-        optional.add(() => _loadSeasons(seriesId: seriesId));
+        futures.add(_loadSeasons(seriesId: seriesId));
+      } else {
+        _seasonsLoaded = true;
       }
       optional.add(_loadRatings);
       futures.add(_loadEpisodes());
@@ -1120,18 +1133,82 @@ class ItemDetailViewModel extends ChangeNotifier {
     }
   }
 
+  static List<AggregatedItem> orderedSeasons(List<AggregatedItem> seasons) {
+    final entries = seasons.indexed.toList();
+    entries.sort((a, b) {
+      final left = a.$2.indexNumber;
+      final right = b.$2.indexNumber;
+      if (left == right) return a.$1.compareTo(b.$1);
+      if (left == null) return 1;
+      if (right == null) return -1;
+      return left.compareTo(right);
+    });
+    return [for (final entry in entries) entry.$2];
+  }
+
+  int _detailEpoch = 0;
+  int _seasonEpoch = 0;
+  String? _seasonUser;
+  final _seasonRows = <String, List<AggregatedItem>>{};
+  final _pendingRows = <String?, Future<List<AggregatedItem>>>{};
+
+  bool _detailActive(int epoch) =>
+      !_isDisposed && epoch == _detailEpoch && _seasonUser == _client.userId;
+
+  bool _seasonActive(int epoch) =>
+      !_isDisposed && epoch == _seasonEpoch && _seasonUser == _client.userId;
+
+  void _resetSeasonRequests() {
+    _seasonEpoch++;
+    _pendingRows.clear();
+    _seasonRows.clear();
+    _seasonRefreshes.clear();
+  }
+
+  Future<List<AggregatedItem>> _fetchRows(String seriesId, String? id) {
+    final epoch = _seasonEpoch;
+    if (!_seasonActive(epoch)) return Future.value(const []);
+    final pending = _pendingRows[id];
+    if (pending != null) return pending;
+    final request = Future.sync(() => _client.itemsApi.getEpisodes(
+      seriesId,
+      seasonId: id,
+      fields: _episodeOverviewFields,
+    )).then<List<AggregatedItem>>((data) {
+      if (!_seasonActive(epoch)) return const [];
+      final rows = _mapItems(
+        data['Items'] as List,
+        fallbackRating: _item?.officialRating,
+      );
+      if (id != null) _seasonRows[id] = rows;
+      return rows;
+    }).whenComplete(() {
+      if (epoch == _seasonEpoch) _pendingRows.remove(id);
+    });
+    return _pendingRows[id] = request;
+  }
+
   Future<void> _loadSeasons({String? seriesId}) async {
+    final epoch = _detailEpoch;
     try {
       final data = await _client.itemsApi.getSeasons(
         seriesId ?? itemId,
-        fields: 'ChildCount,UserData,Overview,ProviderIds',
+        fields: 'ChildCount,UserData',
       );
+      if (!_detailActive(epoch)) return;
       final items = (data['Items'] as List?) ?? [];
-      _seasons = _mapItems(items, fallbackRating: _item?.officialRating);
+      _seasons = orderedSeasons(
+        _mapItems(items, fallbackRating: _item?.officialRating),
+      );
     } catch (_) {
     } finally {
-      _seasonsLoaded = true;
-      notifyListeners();
+      if (seriesId != null && _detailActive(epoch) && _seasons.isEmpty) {
+        await loadAllSeriesEpisodes();
+      }
+      if (_detailActive(epoch)) {
+        _seasonsLoaded = true;
+        notifyListeners();
+      }
     }
   }
 
@@ -1140,6 +1217,9 @@ class ItemDetailViewModel extends ChangeNotifier {
     if (season.serverId != _item?.serverId ||
         seriesId != (_item?.seriesId ?? itemId))
       return null;
+    if (!_seasonActive(_seasonEpoch)) return null;
+    final cached = _seasonRows[season.id];
+    if (cached != null) return cached;
     final loaded = episodesForSpotlightSeason(
       _seriesEpisodesLoaded ? _seriesEpisodes : _episodes,
       season,
@@ -1161,15 +1241,9 @@ class ItemDetailViewModel extends ChangeNotifier {
     }
     final seriesId = season.seriesId ?? _item?.seriesId ?? itemId;
     final synthetic = season.rawData['_speshSyntheticSeason'] == true;
-    final data = await _client.itemsApi.getEpisodes(
-      seriesId,
-      seasonId: synthetic ? null : season.id,
-      fields: _episodeOverviewFields,
-    );
-    final mapped = _mapItems(
-      (data['Items'] as List?) ?? [],
-      fallbackRating: _item?.officialRating,
-    );
+    if (season.serverId != _item?.serverId ||
+        seriesId != (_item?.seriesId ?? itemId)) return const [];
+    final mapped = await _fetchRows(seriesId, synthetic ? null : season.id);
     return synthetic
         ? episodesForSpotlightSeason(
             mapped,
@@ -1184,15 +1258,14 @@ class ItemDetailViewModel extends ChangeNotifier {
   Future<List<AggregatedItem>> refreshBrowsedSeason(
     AggregatedItem season,
   ) async {
-    final contextItem = _item;
+    final epoch = _seasonEpoch;
     final request = Object();
     _seasonRefreshes[season.id] = request;
     late final List<AggregatedItem> fresh;
     try {
       fresh = await browseSeasonEpisodes(season, forceRefresh: true);
-      if (_spotlightDisposed ||
-          !identical(contextItem, _item) ||
-          !identical(_seasonRefreshes[season.id], request))
+      if (_spotlightDisposed || !_seasonActive(epoch)) return const [];
+      if (!identical(_seasonRefreshes[season.id], request))
         return fresh;
     } finally {
       if (identical(_seasonRefreshes[season.id], request)) {
@@ -1233,21 +1306,12 @@ class ItemDetailViewModel extends ChangeNotifier {
     final requestedSeasonId = item.type == 'Season'
         ? itemId
         : (contextSeasonId ?? item.seasonId);
+    final epoch = _seasonEpoch;
     try {
-      Future<List<AggregatedItem>> episodesOf(String? seasonId) async {
-        final data = await _client.itemsApi.getEpisodes(
-          seriesId,
-          seasonId: seasonId,
-          fields: _episodeOverviewFields,
-        );
-        return _mapItems(
-          (data['Items'] as List?) ?? [],
-          fallbackRating: _item?.officialRating,
-        );
-      }
-
       var seasonId = requestedSeasonId;
-      var episodes = await episodesOf(seasonId);
+      if (seasonId == null || seasonId.isEmpty) return;
+      var episodes = await _fetchRows(seriesId, seasonId);
+      if (!_seasonActive(epoch)) return;
 
       // The browsed season only holds this item while the server inlines
       // specials. A stale link, or an offline catalogue that files specials
@@ -1259,15 +1323,18 @@ class ItemDetailViewModel extends ChangeNotifier {
           seasonId != ownSeasonId &&
           !episodes.any((e) => e.id == itemId)) {
         seasonId = ownSeasonId;
-        episodes = await episodesOf(ownSeasonId);
+        episodes = await _fetchRows(seriesId, ownSeasonId);
+        if (!_seasonActive(epoch)) return;
       }
 
       _resolvedEpisodesSeasonId = seasonId;
       _episodes = episodes;
     } catch (_) {
     } finally {
-      _episodesLoaded = true;
-      notifyListeners();
+      if (_seasonActive(epoch)) {
+        _episodesLoaded = true;
+        notifyListeners();
+      }
     }
   }
 
@@ -1281,16 +1348,15 @@ class ItemDetailViewModel extends ChangeNotifier {
     if (seriesId == null || seriesId.isEmpty) return;
     if (_seriesEpisodesRequested) return;
     _seriesEpisodesRequested = true;
+    final epoch = _seasonEpoch;
     try {
-      final data = await _client.itemsApi.getEpisodes(
-        seriesId,
-        fields: _episodeOverviewFields,
-      );
-      final items = (data['Items'] as List?) ?? [];
-      _seriesEpisodes = _mapItems(items, fallbackRating: _item?.officialRating);
+      final rows = await _fetchRows(seriesId, null);
+      if (!_seasonActive(epoch)) return;
+      _seriesEpisodes = rows;
       _seriesEpisodesLoaded = true;
       notifyListeners();
     } catch (_) {
+      if (!_seasonActive(epoch)) return;
       // Left unloaded and silent on purpose. The Modern layout calls this from
       // build, so the next rebuild gets another go, and notifying here would
       // turn that into a loop against a server that is down.
@@ -1306,6 +1372,7 @@ class ItemDetailViewModel extends ChangeNotifier {
 
   /// Refetch episode user data and image tags while retaining the detail route.
   Future<void> refreshEpisodeLists() async {
+    _resetSeasonRequests();
     final refreshAll = _seriesEpisodesLoaded || _seriesEpisodesRequested;
     await Future.wait([
       _loadEpisodes(),
@@ -2901,6 +2968,7 @@ class ItemDetailViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _spotlightDisposed = true;
+    _resetSeasonRequests();
     _isDisposed = true;
     userDataSync.removeListener(_onUserDataChanged);
     // The child owns a download poll timer, so this is what stops it.

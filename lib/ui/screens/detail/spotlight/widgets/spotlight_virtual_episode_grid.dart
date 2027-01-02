@@ -105,6 +105,8 @@ class _SpotlightVirtualEpisodeGridState
   }
 
   bool _positioned = false;
+  int? _columns;
+  double? _rowExtent;
   int _generation = 0;
   @override
   void dispose() {
@@ -135,7 +137,7 @@ class _SpotlightVirtualEpisodeGridState
         final metrics = spotlightGridMetrics(
           maxWidth: constraints.maxWidth,
           desiredWidth: 220,
-          minColumns: 2,
+          minColumns: constraints.maxWidth < 300 ? 1 : 2,
           maxColumns: 5,
           aspectRatio: 16 / 9,
           focusExpansion: expanded,
@@ -145,6 +147,19 @@ class _SpotlightVirtualEpisodeGridState
             metrics.cellWidth / (16 / 9) +
             72 * MediaQuery.textScalerOf(context).scale(1) +
             metrics.runSpacing * (expanded ? 2 : 1);
+        if (_columns != null &&
+            (_columns != metrics.columns || _rowExtent != extent) &&
+            _scroll.hasClients) {
+          final visible = (_scroll.offset / _rowExtent!).floor() * _columns!;
+          final focused = _focusedEpisode;
+          _anchor = focused != null && _node(focused).hasFocus
+              ? focused
+              : _items[visible.clamp(0, _items.length - 1)].id;
+          _positioned = false;
+          _generation++;
+        }
+        _columns = metrics.columns;
+        _rowExtent = extent;
         final target = _items.indexWhere((item) => item.id == _anchor);
         if (!_positioned && target >= 0) {
           _positioned = true;
@@ -164,7 +179,7 @@ class _SpotlightVirtualEpisodeGridState
             void focusTarget() {
               if (mounted &&
                   generation == _generation &&
-                  (PlatformDetection.isTV || _focusedEpisode != null) &&
+                  (PlatformDetection.isTV || _focusedEpisode == _anchor) &&
                   (ModalRoute.of(context)?.isCurrent ?? true) &&
                   _node(_anchor!).context != null) {
                 _node(_anchor!).requestFocus();

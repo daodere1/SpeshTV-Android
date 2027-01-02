@@ -79,9 +79,13 @@ void main() {
     );
   });
   testWidgets(
-    '170 episodes stay virtualized and reach the last row without truncation',
+    '1179 episodes stay virtualized through mobile rotation and final tap',
     (tester) async {
-      final items = List.generate(170, (i) => episode(i + 1));
+      final items = List.generate(1179, (i) => episode(i + 1));
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       var taps = 0;
       await tester.pumpWidget(
         MaterialApp(
@@ -92,7 +96,7 @@ void main() {
                 items: items,
                 imageApi: Images(),
                 prefs: prefs,
-                currentItemId: 's1e169',
+                currentItemId: 's1e1178',
                 onItemTap: (_) => taps++,
               ),
             ),
@@ -101,12 +105,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(MediaCard).evaluate().length, lessThan(45));
-      expect(find.textContaining('Episode 169'), findsOneWidget);
+      expect(find.textContaining('Episode 1178'), findsOneWidget);
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpAndSettle();
       final scroll = tester.widget<ListView>(find.byType(ListView)).controller!;
       expect(scroll.offset, greaterThan(0));
       scroll.jumpTo(scroll.position.maxScrollExtent);
       await tester.pumpAndSettle();
-      await tester.tap(find.textContaining('Episode 170'));
+      await tester.tap(find.textContaining('Episode 1179'));
       await tester.pumpAndSettle();
       expect(taps, 1);
       expect(tester.takeException(), isNull);
@@ -304,6 +310,28 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  test('named arcs sort numerically with specials first and stable extras', () {
+    AggregatedItem arc(String id, int? number) => AggregatedItem(
+      id: id,
+      serverId: 'server',
+      rawData: {'Type': 'Season', 'Name': id, 'IndexNumber': number},
+    );
+    final sorted = ItemDetailViewModel.orderedSeasons([
+      arc('Bonus', null),
+      arc('Wano', 20),
+      arc('Specials', 0),
+      arc('Archive', null),
+      arc('East Blue', 1),
+    ]);
+    expect(sorted.map((item) => item.id), [
+      'Specials',
+      'East Blue',
+      'Wano',
+      'Bonus',
+      'Archive',
+    ]);
+  });
+
   testWidgets('late season-list updates keep focus on the selected season', (
     tester,
   ) async {
@@ -349,6 +377,27 @@ void main() {
     expect(
       selected.context!.findAncestorWidgetOfExactType<MediaCard>()!.title,
       'Season 2',
+    );
+    update(() => items = List.generate(23, season));
+    await tester.pumpAndSettle();
+    final original = find.byType(MediaCard).evaluate().toSet();
+    expect(original, hasLength(23));
+    update(() => items = List.of(items));
+    await tester.pumpAndSettle();
+    final retained = find.byType(MediaCard).evaluate().where(original.contains).length;
+    debugPrint('Retained season cards after metadata refresh: $retained/23');
+    expect(retained, 23);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    for (var row = 0; row < 4; row++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    expect(
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<MediaCard>()
+          ?.title,
+      'Season 22',
     );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());

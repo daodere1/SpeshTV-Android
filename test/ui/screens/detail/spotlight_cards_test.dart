@@ -342,14 +342,24 @@ void main() {
 
     expect(cards.single.id, 'episodes');
     expect(cards.single.title, 'More Episodes');
-    expect(cards.single.effectiveModalTitle, 'More Episodes');
-    expect(cards.single.subtitle, '3 episodes');
-    expect(cards.single.sections.single.title, 'Season 1');
-    expect(cards.single.sections.single.collapsible, isTrue);
-    expect(cards.single.sections.single.initiallyExpanded, isTrue);
+    expect(cards.single.effectiveModalTitle, _l10n.seasons);
+    expect(cards.single.subtitle, contains('3 episodes'));
+    expect(cards.single.sections.single.count, 1);
   });
 
-  test('an episode groups multiple seasons with only current season expanded', () {
+  test('23 season posters are available before any of 1179 episodes load', () {
+    when(() => vm.seriesEpisodesLoaded).thenReturn(false);
+    when(() => vm.seasons).thenReturn(List.generate(23, (i) => _child('s$i', 'Season')));
+    final cards = cardsFor(_item('Episode', {
+      'SeriesId': 'long-series', 'SeasonId': 's19', 'ParentIndexNumber': 19,
+    }));
+    final card = cards.singleWhere((c) => c.id == 'episodes');
+    expect(card.sections.single.count, 23);
+    expect(card.subtitle, _l10n.spotlightSeasonsCount(23));
+    verifyNever(() => vm.loadAllSeriesEpisodes());
+  });
+
+  test('an episode groups multiple seasons in a single poster picker', () {
     when(() => vm.seriesEpisodes).thenReturn([
       AggregatedItem(
         id: 'ep-s1-1',
@@ -379,16 +389,10 @@ void main() {
     expect(cards.single.id, 'episodes');
     expect(cards.single.title, 'More Episodes');
     expect(cards.single.subtitle, '2 seasons · 2 episodes');
-    expect(cards.single.sections.length, 2);
-    expect(cards.single.sections[0].title, 'Season 1');
-    expect(cards.single.sections[0].collapsible, isTrue);
-    expect(cards.single.sections[0].initiallyExpanded, isFalse);
-    expect(cards.single.sections[1].title, 'Season 2');
-    expect(cards.single.sections[1].collapsible, isTrue);
-    expect(cards.single.sections[1].initiallyExpanded, isTrue);
+    expect(cards.single.sections.single.count, 2);
   });
 
-  test('an episode in seriesEpisodes with null season groups under Specials', () {
+  test('a missing season number falls back to the current season', () {
     when(() => vm.seriesEpisodes).thenReturn([
       AggregatedItem(
         id: 'ep-s1-1',
@@ -414,9 +418,7 @@ void main() {
     ]);
     final cards = cardsFor(_item('Episode', {'ParentIndexNumber': 1}));
 
-    expect(cards.single.sections.length, 2);
-    expect(cards.single.sections[0].title, 'Specials');
-    expect(cards.single.sections[1].title, 'Season 1');
+    expect(cards.single.sections.single.count, 1);
   });
 
   test('a music album gets the track list card', () {

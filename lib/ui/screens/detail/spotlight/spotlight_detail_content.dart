@@ -47,6 +47,7 @@ import '../item_detail_screen.dart'
         technicalDetailsFor;
 import '../play_item_on_screen.dart';
 import 'spotlight_cards.dart';
+import '../episode_quick_return.dart';
 import 'spotlight_images.dart';
 import 'spotlight_landscape_layout.dart';
 import 'spotlight_portrait_layout.dart';
@@ -103,6 +104,16 @@ class _SpotlightDetailContentState extends State<SpotlightDetailContent> {
   bool _modalOpen = false;
   final _scrollController = ScrollController();
   final _cardsScrollController = ScrollController();
+  String? _activeCard;
+  bool _restoredCard = false;
+
+  void _rememberCard() {
+    if (!mounted || _vm.item?.type != 'Episode' || _activeCard == null) return;
+    EpisodeQuickReturnScope.of(context)?.save(
+      cardId: _activeCard!,
+      offset: _cardsScrollController.hasClients ? _cardsScrollController.offset : 0,
+    );
+  }
   final _overviewFocusNode = FocusNode(debugLabel: 'SpotlightOverview');
   final _collectionSortFocusNode = FocusNode(
     debugLabel: 'SpotlightCollectionSort',
@@ -216,6 +227,7 @@ class _SpotlightDetailContentState extends State<SpotlightDetailContent> {
   @override
   void initState() {
     super.initState();
+    _cardsScrollController.addListener(_rememberCard);
     _vm.addListener(_onViewModelChanged);
     if (PlatformDetection.isTV) {
       // The top toolbar's Down press needs a target from the first frame,
@@ -558,7 +570,21 @@ class _SpotlightDetailContentState extends State<SpotlightDetailContent> {
 
   Future<void> _openCard(SpotlightCardSpec spec) async {
     if (_modalOpen) return;
+    _activeCard = spec.id;
+    _rememberCard();
     _modalOpen = true;
+    // Cast, reviews and artwork arrive independently. A season picker only
+    // needs a new grid when the underlying season list changes.
+    final source = _vm;
+    final seasonPicker = spec.id == 'episodes' &&
+        source.item?.type == 'Episode' && source.seasons.isNotEmpty;
+    final seasonChanges = seasonPicker ? ValueNotifier(source.seasons) : null;
+    void updateSeasons() {
+      if (mounted && identical(source, _vm)) {
+        seasonChanges!.value = source.seasons;
+      }
+    }
+    if (seasonPicker) source.addListener(updateSeasons);
     try {
       final action = await SpotlightSectionModal.show<VoidCallback>(
         context,
@@ -571,7 +597,7 @@ class _SpotlightDetailContentState extends State<SpotlightDetailContent> {
         // before that lands would otherwise keep the sections it was built
         // with and never gain its Seerr rows, which is most visible on the
         // similar card. Re-derive the card while the modal is open instead.
-        refreshOn: Listenable.merge([_vm, widget.prefs]),
+        refreshOn: Listenable.merge([seasonChanges ?? source, widget.prefs]),
         refresh: () => _liveCardContent(spec),
         // The collection grid arrives a page at a time, and this modal is the
         // only place Spotlight shows it, so it has to ask for the rest.
@@ -587,6 +613,8 @@ class _SpotlightDetailContentState extends State<SpotlightDetailContent> {
         });
       }
     } finally {
+      if (seasonPicker) source.removeListener(updateSeasons);
+      seasonChanges?.dispose();
       _modalOpen = false;
     }
   }
@@ -1347,8 +1375,36 @@ class _SpotlightDetailContentState extends State<SpotlightDetailContent> {
     for (final card in cards) {
       _cardFocusNodes.putIfAbsent(
         card.id,
-        () => FocusNode(debugLabel: 'SpotlightCard:${card.id}'),
+        () {
+          final id = card.id;
+          final node = FocusNode(debugLabel: 'SpotlightCard:$id');
+          node.addListener(() {
+            if (node.hasFocus && mounted) {
+              _activeCard = id;
+              _rememberCard();
+            }
+          });
+          return node;
+        },
       );
+    }
+    if (!_restoredCard && item.type == 'Episode') {
+      final saved = EpisodeQuickReturnScope.of(context)?.restored;
+      if (saved != null && cards.any((card) => card.id == saved.cardId)) {
+        _restoredCard = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _modalOpen || _activeCard != null ||
+              !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+          _activeCard = saved.cardId;
+          if (_cardsScrollController.hasClients) {
+            final scroll = _cardsScrollController.position;
+            scroll.jumpTo(saved.offset.clamp(0.0, scroll.maxScrollExtent));
+          }
+          if (PlatformDetection.isTV) {
+            _cardFocusNodes[saved.cardId]?.requestFocus();
+          }
+        });
+      }
     }
     return cards;
   }

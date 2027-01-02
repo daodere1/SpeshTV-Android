@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:moonfin_design/moonfin_design.dart';
 import 'package:server_core/server_core.dart';
 
@@ -166,7 +167,41 @@ class SpotlightMediaGridSection extends StatefulWidget {
       _SpotlightMediaGridSectionState();
 }
 
+class _GoldGridRing extends CustomPainter {
+  const _GoldGridRing();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = (Offset.zero & size).deflate(2);
+    final ring = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xffffd457), Color(0xfffff5c3), Color(0xffe89c19)],
+      ).createShader(bounds);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bounds, const Radius.circular(12)),
+      ring,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_GoldGridRing oldDelegate) => false;
+}
+
 class _SpotlightMediaGridSectionState extends State<SpotlightMediaGridSection> {
+  final _seasonNodes = <String, FocusNode>{};
+
+  @override
+  void dispose() {
+    for (final node in _seasonNodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
   bool _initialTargetChosen = false;
   String? _initialTargetId;
   List<AggregatedItem> get items => widget.items;
@@ -213,13 +248,26 @@ class _SpotlightMediaGridSectionState extends State<SpotlightMediaGridSection> {
         final metrics = spotlightGridMetrics(
           maxWidth: constraints.maxWidth,
           desiredWidth: landscapeCells ? 220 : 150,
-          minColumns: 2,
+          minColumns: constraints.maxWidth < (landscapeCells ? 300 : 220)
+              ? 1
+              : 2,
           maxColumns: landscapeCells ? 5 : 7,
           aspectRatio: aspectRatio,
           focusExpansion: cardExpansion,
           maxCellWidth: 300,
         );
         final cellKeys = spotlightCellKeys(items.map((i) => i.id));
+        final seasonGrid = items.every((item) => item.type == 'Season');
+        FocusNode seasonNode(int index) {
+          if (index == (initialEpisode ?? 0) && firstFocusNode != null) {
+            return firstFocusNode!;
+          }
+          return _seasonNodes.putIfAbsent(
+            cellKeys[index],
+            () => FocusNode(debugLabel: cellKeys[index]),
+          );
+        }
+
         return Padding(
           padding: cardExpansion
               ? EdgeInsets.symmetric(vertical: metrics.runSpacing)
@@ -269,6 +317,7 @@ class _SpotlightMediaGridSectionState extends State<SpotlightMediaGridSection> {
                             tag: seriesTag,
                           )
                         : null;
+                    final gridArt = isSeason || entry.type == 'Episode';
                     final card = MediaCard(
                       key: ValueKey(cellKeys[i]),
                       title:
@@ -276,7 +325,7 @@ class _SpotlightMediaGridSectionState extends State<SpotlightMediaGridSection> {
                           ? '${entry.indexNumber}${entry.rawData['IndexNumberEnd'] == null ? '' : '–${entry.rawData['IndexNumberEnd']}'} · ${entry.name}'
                           : entry.name,
                       subtitle: entry.personRole,
-                      titleColor: titleColor,
+                      titleColor: gridArt ? Colors.white : titleColor,
                       imageUrl:
                           spotlightItemImageUrl(imageApi, entry) ?? fallback,
                       fallbackImageUrl: fallback,
@@ -287,7 +336,39 @@ class _SpotlightMediaGridSectionState extends State<SpotlightMediaGridSection> {
                       itemType: entry.type,
                       focusNode:
                           widget.episodeFocusNode?.call(entry) ??
-                          (i == (initialEpisode ?? 0) ? firstFocusNode : null),
+                          (seasonGrid
+                              ? seasonNode(i)
+                              : (i == (initialEpisode ?? 0)
+                                    ? firstFocusNode
+                                    : null)),
+                      onKeyEvent: !seasonGrid
+                          ? null
+                          : (_, event) {
+                              if (event is KeyUpEvent)
+                                return KeyEventResult.ignored;
+                              final columns = metrics.columns;
+                              final key = event.logicalKey;
+                              if (key == LogicalKeyboardKey.arrowDown &&
+                                  (i ~/ columns + 1) * columns < items.length) {
+                                seasonNode(
+                                  (i + columns).clamp(0, items.length - 1),
+                                ).requestFocus();
+                              } else if (key == LogicalKeyboardKey.arrowUp &&
+                                  i >= columns) {
+                                seasonNode(i - columns).requestFocus();
+                              } else if (key == LogicalKeyboardKey.arrowLeft &&
+                                  i % columns > 0) {
+                                seasonNode(i - 1).requestFocus();
+                              } else if (key == LogicalKeyboardKey.arrowRight &&
+                                  i % columns < columns - 1 &&
+                                  i + 1 < items.length) {
+                                seasonNode(i + 1).requestFocus();
+                              } else {
+                                return KeyEventResult.ignored;
+                              }
+                              return KeyEventResult.handled;
+                            },
+                      suppressImageFocusBorder: gridArt,
                       focusColor: focusColor,
                       cardFocusExpansion: cardExpansion,
                       suppressFocusGlow: isNeon,
@@ -297,6 +378,22 @@ class _SpotlightMediaGridSectionState extends State<SpotlightMediaGridSection> {
                       seerrStatus: isSeerrItem ? entry.seerrStatus : null,
                       overlayOccupiesTopLeft: isSeerrItem || hasSeasonSeerrDot,
                       imageOverlays: [
+                        if (gridArt)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: Builder(
+                                builder: (context) {
+                                  if (Focus.maybeOf(context)?.hasFocus !=
+                                      true) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return const CustomPaint(
+                                    painter: _GoldGridRing(),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
                         if (entry.type == 'Episode' || isSeason)
                           Positioned(
                             top: 6,
@@ -363,12 +460,21 @@ class _SpotlightMediaGridSectionState extends State<SpotlightMediaGridSection> {
                               onChanged: onItemChanged,
                             ),
                     );
-                    return widget.anchorOnOpen && i == initialEpisode
-                        ? _InitialEpisodeAnchor(
-                            focusNode: firstFocusNode,
+                    final tile = gridArt
+                        ? DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: const Color(0x16ffffff),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
                             child: card,
                           )
                         : card;
+                    return widget.anchorOnOpen && i == initialEpisode
+                        ? _InitialEpisodeAnchor(
+                            focusNode: firstFocusNode,
+                            child: tile,
+                          )
+                        : tile;
                   },
                 ),
             ],

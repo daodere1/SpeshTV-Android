@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:ui';
 
+import '../../../auth/repositories/session_repository.dart';
+import '../../../data/services/blocked_content_gate.dart';
+import 'episode_quick_return.dart';
+
 import '../../theme/focus_foreground.dart';
 import '../../widgets/bounded_network_image.dart';
 import '../../widgets/offline_aware_image.dart';
@@ -308,6 +312,49 @@ class ItemDetailScreen extends StatefulWidget {
 class _ItemDetailScreenState extends State<ItemDetailScreen>
     with WidgetsBindingObserver, RouteAware {
   late final ItemDetailViewModel _viewModel;
+  late final MediaServerClient _detailClient;
+  final _quickReturn = EpisodeQuickReturn.shared;
+  final _episodePageObserver = EpisodePageObserver();
+  final _cardState = EpisodeQuickReturnState();
+  EpisodeScope? _openedScope;
+  AggregatedItem? _previewEpisode;
+  int _openGeneration = -1;
+
+  EpisodeScope? _episodeScope() {
+    final token = _detailClient.accessToken;
+    final user = _detailClient.userId;
+    if (widget.autoPlay || token == null || token.isEmpty ||
+        user == null || user.isEmpty ||
+        !GetIt.instance.isRegistered<SessionRepository>()) return null;
+    final session = GetIt.instance<SessionRepository>();
+    if (session.needsSpeshProfile) return null;
+    return (
+      server: widget.serverId ?? _detailClient.baseUrl,
+      user: user,
+      profile: '${session.activeUserId}/${session.selectedSpeshProfileId}',
+      session: episodeSessionDigest('${_detailClient.baseUrl}\n$token'),
+      episode: widget.itemId,
+      season: widget.contextSeasonId,
+    );
+  }
+
+  Future<void> _restoreEpisode(EpisodeScope scope) async {
+    final candidate = EpisodeQuickReturnState();
+    final item = _quickReturn.read(scope, state: candidate);
+    if (item == null || !GetIt.instance.isRegistered<BlockedContentGate>()) return;
+    try {
+      if (await GetIt.instance<BlockedContentGate>().isBlocked(item)) return;
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _viewModel.state != ItemDetailState.loading ||
+        _openGeneration != _quickReturn.generation || scope != _episodeScope()) return;
+    debugPrint('QuickReturn metadata hit, saved position: ${_cardState.restored != null}');
+    setState(() {
+      _cardState.restored = candidate.restored;
+      _previewEpisode = item;
+    });
+  }
   final _backgroundService = GetIt.instance<BackgroundService>();
   final _themeMusicService = GetIt.instance<ThemeMusicService>();
   final _prefs = GetIt.instance<UserPreferences>();
@@ -345,6 +392,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
         ? factory.getClientIfExists(widget.serverId!) ??
               GetIt.instance<MediaServerClient>()
         : GetIt.instance<MediaServerClient>();
+    _detailClient = client;
     _viewModel = ItemDetailViewModel(
       itemId: widget.itemId,
       serverId: widget.serverId,
@@ -365,6 +413,9 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
       );
     }
     _viewModel.load();
+    _openedScope = _episodeScope();
+    _openGeneration = _quickReturn.generation;
+    if (_openedScope != null) unawaited(_restoreEpisode(_openedScope!));
 
     _backdropUrl.value = _backgroundService.currentUrl;
     _backgroundSub = _backgroundService.backgroundStream.listen((url) {
@@ -385,6 +436,10 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
       routeLifecycleObserver.unsubscribe(this);
     }
     _observedRoute = route;
+    pageRouteLifecycleObserver.unsubscribe(_episodePageObserver);
+    if (route is PageRoute<dynamic>) {
+      pageRouteLifecycleObserver.subscribe(_episodePageObserver, route);
+    }
     routeLifecycleObserver.subscribe(this, route);
   }
 
@@ -429,6 +484,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
   @override
   void didPushNext() {
     super.didPushNext();
+    _previewEpisode = null;
     _focusedBackdropDebounce?.cancel();
     // This screen stays mounted under the pushed route, so dispose does not run.
     // Stop the theme so it does not keep playing over the screen on top; the
@@ -438,6 +494,10 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      _quickReturn.clear();
+      _previewEpisode = null;
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         (state == AppLifecycleState.inactive &&
@@ -454,7 +514,19 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
   }
 
   @override
+  void didPop() {
+    super.didPop();
+    final item = _viewModel.item;
+    if (_viewModel.state == ItemDetailState.ready && item?.type == 'Episode' &&
+        _openedScope != null && _openedScope == _episodeScope()) {
+      _quickReturn.remember(_openedScope!, item!, _openGeneration,
+          position: _cardState.current ?? _cardState.restored);
+    }
+  }
+
+  @override
   void dispose() {
+    pageRouteLifecycleObserver.unsubscribe(_episodePageObserver);
     if (_observedRoute != null) {
       routeLifecycleObserver.unsubscribe(this);
       _observedRoute = null;
@@ -484,6 +556,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
 
   void _onChanged() {
     if (!mounted) return;
+    if (_viewModel.state != ItemDetailState.loading) _previewEpisode = null;
     final resolvedLibraryId = _viewModel.seerrResolvedLibraryId;
     if (resolvedLibraryId != null && !_seerrRedirectDone) {
       _seerrRedirectDone = true;
@@ -785,7 +858,39 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
     );
   }
 
-  Widget _buildBody(BuildContext context) {
+  Widget _buildBody(BuildContext context) => EpisodeQuickReturnScope(
+    state: _cardState,
+    child: _buildDetailBody(context),
+  );
+
+  Widget _buildDetailBody(BuildContext context) {
+    final episode = _previewEpisode;
+    if (episode != null && _openGeneration == _quickReturn.generation &&
+        _openedScope == _episodeScope() &&
+        _viewModel.state == ItemDetailState.loading) {
+      return SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(32),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (episode.seriesName != null) Text(episode.seriesName!),
+                  Text(episode.name, style: Theme.of(context).textTheme.headlineMedium),
+                  const SizedBox(height: 12),
+                  Text(episode.overview ?? '', maxLines: 4, overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 16),
+                  const LinearProgressIndicator(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return switch (_viewModel.state) {
       ItemDetailState.loading => DetailScreenSkeleton(
         style: _prefs.effectiveDetailScreenStyle,

@@ -68,7 +68,7 @@ abstract final class SpotlightSectionModal {
     VoidCallback? onNearEnd,
     bool showBack = false,
   }) {
-    FocusManager.instance.primaryFocus?.unfocus();
+    // Keep the underlying scope's last focused tile for nested modal Back.
     final future = showGeneralDialog<T>(
       context: context,
       barrierDismissible: true,
@@ -96,7 +96,9 @@ abstract final class SpotlightSectionModal {
       },
     );
     return future.whenComplete(() {
-      if (returnFocus?.context != null && returnFocus!.canRequestFocus) {
+      if (returnFocus?.context != null &&
+          returnFocus!.canRequestFocus &&
+          (ModalRoute.of(returnFocus.context!)?.isCurrent ?? true)) {
         returnFocus.requestFocus();
       }
     });

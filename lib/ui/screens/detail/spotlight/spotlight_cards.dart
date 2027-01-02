@@ -840,6 +840,7 @@ class _SpotlightCardsBuilder {
           l10n.seasons,
           seasons,
           seerrSeasonStatus: seerrItemSeasonStatus(vm),
+          currentItemId: vm.nextUp?.seasonId,
         ),
       ],
     );
@@ -873,12 +874,10 @@ class _SpotlightCardsBuilder {
 
   SpotlightCardSpec? _episodeMoreEpisodesCard() {
     if (!_shows(DetailSection.moreEpisodes)) return null;
-    if (item.seriesId != null && !vm.seriesEpisodesLoaded)
-      vm.loadAllSeriesEpisodes();
     final episodes = vm.seriesEpisodes.isNotEmpty
         ? vm.seriesEpisodes
         : vm.episodes;
-    if (episodes.isEmpty) return null;
+    if (vm.seasons.isEmpty && episodes.isEmpty) return null;
     final seasons = spotlightSeasonsFromEpisodes(
       item,
       episodes,
@@ -890,12 +889,20 @@ class _SpotlightCardsBuilder {
       id: 'episodes',
       title: l10n.spotlightMoreEpisodes,
       modalTitle: l10n.seasons,
-      subtitle:
-          '${l10n.spotlightSeasonsCount(seasons.length)} · ${l10n.spotlightEpisodesCount(episodes.length)}',
+      subtitle: [
+        l10n.spotlightSeasonsCount(seasons.length),
+        if (vm.seriesEpisodes.isNotEmpty || vm.seasons.isEmpty)
+          l10n.spotlightEpisodesCount(episodes.length),
+      ].join(' · '),
       imageUrl: _firstEpisodeThumb(episodes) ?? fallbackImageUrl,
       icon: Icons.video_collection_outlined,
       sections: [
-        _mediaSection(l10n.seasons, seasons, currentItemId: item.seasonId),
+        _mediaSection(
+          l10n.seasons,
+          seasons,
+          currentItemId: item.seasonId ??
+              seasons.where((s) => s.indexNumber == item.parentIndexNumber).firstOrNull?.id,
+        ),
       ],
     );
   }
@@ -1409,6 +1416,8 @@ List<AggregatedItem> spotlightSeasonsFromEpisodes(
   List<AggregatedItem> known, {
   required String Function(int) seasonLabel,
 }) {
+  // A loaded episode page may cover just one season of a much longer show.
+  if (known.isNotEmpty) return known;
   final groups = <int, List<AggregatedItem>>{};
   for (final episode in episodes) {
     groups
@@ -1426,11 +1435,7 @@ List<AggregatedItem> spotlightSeasonsFromEpisodes(
             .map((e) => e.seasonId)
             .whereType<String>()
             .firstOrNull;
-        final actual = known
-            .where((s) => s.id == seasonId || s.indexNumber == number)
-            .firstOrNull;
-        return actual ??
-            AggregatedItem(
+        return AggregatedItem(
               id: seasonId ?? 'spesh-season:${current.seriesId}:$number',
               serverId: current.serverId,
               rawData: {
